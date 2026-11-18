@@ -7,19 +7,28 @@ This file is NOT part of the Ascon designers' repository (ascon-c).
 run_all.py  -  the whole study, in the right order, with one command
 
 WHAT IT DOES
-  1. Records the machine, and checks the clock (stops if it is not safe).
+  1. Records the machine in environment.json: the chip, its cores and
+     caches, its rated speed, the power mode and power source, Windows,
+     the compiler and the settings.
   2. Builds every benchmark program with exactly the same compiler flags.
   3. Checks that every program computes the right answer, and stops
      before timing anything if one does not.
   4. Measures code size ("execution size") at -O3 and -Os.
   5. Measures: every program, every size, 30 repetitions, in shuffled
-     order. Every single repetition is saved; nothing is averaged here.
+     order, on core 2, while every other program on the computer is
+     moved off core 2 and its twin (see machine.py). Every single
+     repetition is saved; nothing is averaged here.
+     Then every point with timing jitter of 5% or more is timed once
+     more, straight away. The second timing is the one analyze.py uses;
+     the first stays in raw_runs.csv (attempt 1), so nothing is thrown
+     away.
 
 WHY ONE SCRIPT
   Dozens of commands, always in the same order with the same flags.
   Typing them by hand every run is where mistakes creep in.
 
-RUN (Command Prompt, in the project folder)
+RUN (Command Prompt, in the project folder; best "as administrator", so
+     that Windows' own programs can be moved off the measuring core too)
   python run_all.py            the real study       -> results
   python run_all.py --pilot    a quick trial run    -> results_pilot
                                (5 repetitions, 2 or 3 sizes per program;
@@ -34,6 +43,8 @@ import random
 import shutil
 import subprocess
 import sys
+
+from machine import KeepOtherProgramsOff, cpu_details, power_details
 
 # ------------------------------------------------------------------ settings
 PILOT = "--pilot" in sys.argv
@@ -52,6 +63,11 @@ CXOF = "variants/asconcxof128_opt64"          # made by make_variants.py (for AK
 # compiler see inside the Ascon code and delete or move the work we time.
 CFLAGS = ["-O3", "-march=native"]
 
+# A point whose repetitions vary by this much or more (timing jitter: the
+# standard deviation as a % of the mean) is timed once more. 5% is our own
+# rule of thumb, not a published standard.
+TIME_AGAIN_AT = 5.0
+
 # Sizes in bytes. For AKDF: the length of the new key (the output).
 if PILOT:
     LONG = [1, 16, 1536]
@@ -62,7 +78,9 @@ else:
     SHORT = [1, 2, 4, 8, 16]                  # Ascon-PrfShort takes at most 16
     KDF = [16, 32, 64]
 
-# Core 2 if the CPU has more than 2 cores: core 0 does most of Windows' work.
+# Core 2 if the CPU has more than 2 logical processors: core 0 does most of
+# Windows' work. During the timing, no other program may use core 2 or its
+# twin (core 3 on our laptop): see machine.py.
 CORE = 2
 if os.cpu_count() is None or os.cpu_count() <= 2:
     CORE = 0
@@ -153,65 +171,69 @@ def simple_name(text):
     return name
 
 
-# ------------------------------------------------ stage 1: machine and clock
-def nominal_ghz(brand, cpuid_mhz):
-    """The CPU's nominal frequency, used ONLY to turn cycles into nanoseconds
-    and MB/s. Three sources are tried; the one that worked is recorded."""
-    # 1. CPUID question 0x16 (many Intel CPUs report it)
-    if cpuid_mhz > 0:
-        return cpuid_mhz / 1000, "CPUID leaf 0x16"
-    # 2. the CPU's name, for example "Intel(R) Core(TM) i7-8650U CPU @ 1.90GHz"
-    if "@" in brand and brand.endswith("GHz"):
-        number = brand.split("@")[1].replace("GHz", "").strip()
-        return float(number), "CPU name"
-    # 3. the Windows registry (this also works for AMD CPUs)
-    try:
-        import winreg
-        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                             r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
-        mhz = winreg.QueryValueEx(key, "~MHz")[0]
-        return mhz / 1000, "Windows registry"
-    except (ImportError, OSError):
-        return None, "unknown - results in cycles only"
+# ------------------------------------------------------ stage 1: the machine
+def nominal_ghz(details):
+    """The CPU's rated (nominal) speed in GHz, used ONLY to turn cycles into
+    nanoseconds and MB/s. The source that worked is recorded."""
+    # 1. Windows records the rated speed in the registry (Intel and AMD).
+    if details.get("rated_mhz"):
+        return details["rated_mhz"] / 1000, "Windows registry"
+    # 2. Intel CPU names end with it, for example "... CPU @ 1.90GHz".
+    name = details.get("cpu", "")
+    if "@" in name and name.endswith("GHz"):
+        return float(name.split("@")[1].replace("GHz", "").strip()), "CPU name"
+    return None, "unknown - results in cycles only"
 
 
-def machine_and_clock():
-    print("STAGE 1  the machine and the clock")
+def machine():
+    print("STAGE 1  the machine")
     os.makedirs(BUILD, exist_ok=True)
     os.makedirs(RESULTS, exist_ok=True)
-    tsc = os.path.abspath(BUILD + "/check_tsc.exe")
-    run(["gcc", "-O2", "src/check_tsc.c", "-o", tsc])
-    # check_tsc.exe exits with 1 when the clock is not safe, so we read its
-    # output ourselves instead of using run(), which would stop at once.
-    result = subprocess.run([tsc], capture_output=True, text=True)
-    info = {}
-    for line in result.stdout.splitlines():
-        if "=" in line:
-            parts = line.split("=", 1)
-            info[parts[0]] = parts[1]
-    if info.get("invariant_tsc") != "1":
-        print("STOP: this CPU's cycle counter is not invariant, so RDTSC - our")
-        print("only clock - cannot be trusted. Use another (real) computer.")
-        sys.exit(1)
-    brand = info.get("brand", "unknown").strip()
-    ghz, source = nominal_ghz(brand, int(info.get("cpuid16_base_mhz", "0")))
+    details = cpu_details(CORE)
+    ghz, source = nominal_ghz(details)
     env = {
-        "cpu": brand,
+        "cpu": details.get("cpu", "unknown"),
+        "cpu_vendor": details.get("cpu_vendor"),
+        "cpu_identifier": details.get("cpu_identifier"),
+        "chips": details.get("chips"),
+        "physical_cores": details.get("physical_cores"),
+        "logical_processors": details.get("logical_processors"),
+        "logical_processors_per_core": details.get("logical_processors_per_core"),
+        "caches": details.get("caches", details.get("cache_note")),
         "nominal_ghz": ghz,
         "nominal_ghz_source": source,
-        "os": platform.system() + " " + platform.release(),
+        "os": platform.system() + " " + platform.release() + " (" + platform.version() + ")",
         "compiler": run(["gcc", "--version"]).splitlines()[0],
         "cflags": " ".join(CFLAGS),
         "ascon_commit": run(["git", "-C", A, "rev-parse", "HEAD"]).strip(),
         "runs_per_point": RUNS,
         "pinned_core": CORE,
+        "measuring_core_and_its_twin": details.get("measuring_core_and_its_twin", [CORE]),
+        "power": power_details(),
+        "time_again_at_jitter_pct": TIME_AGAIN_AT,
         "pilot": PILOT,
     }
+    save_environment(env)
+    for name in env:
+        if name == "power" and isinstance(env[name], dict):
+            print("   power")
+            for key in env[name]:
+                print("     ", key.ljust(16), env[name][key])
+        elif name == "caches" and isinstance(env[name], dict):
+            print("   caches")
+            for cache in env[name]:
+                c = env[name][cache]
+                print("     ", cache.ljust(16), str(c["size_kb_each"]).rjust(6), "KB x",
+                      str(c["how_many"]).rjust(2), " (each shared by",
+                      c["shared_by_logical_processors"], "logical processors)")
+        else:
+            print("  ", name.ljust(28), env[name])
+    return env
+
+
+def save_environment(env):
     with open(RESULTS + "/environment.json", "w") as f:
         json.dump(env, f, indent=2)
-    for name in env:
-        print("  ", name.ljust(20), env[name])
-    print("   the clock is invariant: RDTSC is safe to use")
 
 
 # ------------------------------------------------- stage 2: build programs
@@ -333,7 +355,7 @@ def code_size():
 
 
 # -------------------------------------------------------- stage 5: measure
-def measure():
+def measure(env):
     # Shuffled order: a laptop warms up and slows down during a run. In a
     # fixed order the last program would always get the slowest machine.
     # The seed (7) makes the shuffled order the same every time.
@@ -341,6 +363,93 @@ def measure():
     random.seed(7)
     random.shuffle(jobs)
     print("\nSTAGE 5  measuring:", RUNS, "repetitions per point, pinned to core", CORE)
+    # Every other program on the computer is moved off the measuring core
+    # and its twin while we time, and gets its cores back afterwards.
+    with KeepOtherProgramsOff(env["measuring_core_and_its_twin"]) as keep:
+        print("   other programs kept off cores", keep.report["cores_kept_free"], ":",
+              keep.report.get("processes_moved_off", 0), "moved,",
+              keep.report.get("processes_already_off", 0), "already off,",
+              keep.report.get("processes_that_could_not_be_moved", 0), "could not be moved",
+              keep.report.get("result", ""))
+        if keep.report.get("run_as_administrator") is False:
+            print("   (not run as administrator: Windows' own programs could not be moved)")
+        elif keep.report.get("run_as_administrator"):
+            print("   (run as administrator; debug privilege switched on:",
+                  keep.report.get("debug_privilege_on"), ")")
+        rows, header = time_all(jobs)
+        for row in rows:
+            row.append("1")                          # attempt 1
+        again = time_again(rows, header)
+    header = header + ["attempt"]
+    print("   every moved program got its cores back:",
+          keep.report.get("processes_given_their_cores_back", 0), "of",
+          keep.report.get("processes_moved_off", 0),
+          "(the rest had closed)" if keep.report.get("processes_that_had_already_closed") else "")
+    env["other_programs_during_timing"] = keep.report
+    env["points_timed_again"] = again
+    save_environment(env)
+    with open(RESULTS + "/raw_runs.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(header)
+        writer.writerows(rows)
+    print("\nwrote", len(rows), "measurements to", RESULTS + "/raw_runs.csv")
+
+
+def jitter_of_points(rows, header):
+    """The timing jitter of every point: {(name, msg bytes, out bytes): %}."""
+    col = {name: i for i, name in enumerate(header)}
+    per_call = {}
+    for row in rows:
+        point = (row[col["target"]], row[col["msg_bytes"]], row[col["out_bytes"]])
+        per_call.setdefault(point, []).append(int(row[col["cycles"]]) / int(row[col["reps"]]))
+    jitter = {}
+    for point, values in per_call.items():
+        if len(values) < 2:
+            continue
+        mean = sum(values) / len(values)
+        std = (sum((v - mean) ** 2 for v in values) / (len(values) - 1)) ** 0.5
+        jitter[point] = std / mean * 100
+    return jitter
+
+
+def time_again(rows, header):
+    """Time once more every point with timing jitter of TIME_AGAIN_AT % or
+    more. The new rows are added to rows as attempt 2. Returns what was
+    timed again, for environment.json."""
+    first = jitter_of_points(rows, header)
+    jittery = [p for p in first if first[p] >= TIME_AGAIN_AT]
+    if not jittery:
+        print("   no point has timing jitter of", TIME_AGAIN_AT, "% or more: nothing to time again")
+        return []
+    print("   timing again", len(jittery), "point(s) with timing jitter of", TIME_AGAIN_AT, "% or more")
+    jobs = []
+    for name, mode, folder, sizes in TARGETS:
+        again_sizes = []
+        for target, msg, out in jittery:
+            if target == name:
+                # The size we pass is the message length, or for AKDF the
+                # length of the new key.
+                again_sizes.append(int(out) if mode == "AKDF" else int(msg))
+        if again_sizes:
+            jobs.append((name, mode, folder, sorted(again_sizes)))
+    new_rows, new_header = time_all(jobs)
+    second = jitter_of_points(new_rows, new_header)
+    for row in new_rows:
+        row.append("2")                              # attempt 2
+        rows.append(row)
+    report = []
+    for point in sorted(jittery):
+        target, msg, out = point
+        report.append({"target": target, "msg_bytes": int(msg), "out_bytes": int(out),
+                       "first_jitter_pct": round(first[point], 2),
+                       "second_jitter_pct": round(second.get(point, float("nan")), 2)})
+        print("     ", target.ljust(15), ("out " + out if target == "akdf" else msg).rjust(8),
+              "bytes:", "%.2f%%" % first[point], "->", "%.2f%%" % second.get(point, float("nan")))
+    return report
+
+
+def time_all(jobs):
+    """Run each benchmark program once, with all its sizes."""
     header = None
     rows = []
     for name, mode, folder, sizes in jobs:
@@ -359,11 +468,7 @@ def measure():
         for line in lines[1:]:
             rows.append(line.split(","))
         print("  ", name.ljust(15), str(len(lines) - 1).rjust(4), "rows  ", result.stderr.strip())
-    with open(RESULTS + "/raw_runs.csv", "w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(header)
-        writer.writerows(rows)
-    print("\nwrote", len(rows), "measurements to", RESULTS + "/raw_runs.csv")
+    return rows, header
 
 
 if __name__ == "__main__":
@@ -372,8 +477,8 @@ if __name__ == "__main__":
         sys.exit(1)
     if PILOT:
         print("*** PILOT RUN: 5 repetitions, 2 or 3 sizes per program, saved in results_pilot ***\n")
-    machine_and_clock()
+    env = machine()
     build_programs()
     correctness()
     code_size()
-    measure()
+    measure(env)

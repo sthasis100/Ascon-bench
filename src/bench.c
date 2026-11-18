@@ -188,7 +188,9 @@ static uint64_t read_cycles(void) {
 
 /* ---- CORE PINNING ---------------------------------------------------------
    Keep the program on one CPU core, at high priority, so that Windows does
-   not move it or interrupt it in the middle of a measurement.
+   not move it or interrupt it in the middle of a measurement. While the
+   timing runs, run_all.py also moves every other program on the computer
+   off this core and its twin (see machine.py), so nothing else runs here.
    Returns 1 if it worked, 0 if not. */
 static int pin_to_core(int core) {
   if (SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << core) == 0) {

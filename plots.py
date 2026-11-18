@@ -15,13 +15,15 @@ THE FIGURES (saved in the results folder, under figures)
                         range of the repetitions shaded
   fig2_cycles_per_byte  median cycles per byte
   fig3_throughput       MB per second (converted from cycles)
-  fig4_noise            how much the repetitions varied, against 5%
+  fig4_timing_jitter    how much the repetitions varied (timing jitter),
+                        against our 5% rule of thumb
   fig5_code_size        bytes of machine code at -O3 and -Os
-  fig6_noise_heatmap    the noise of every point, one cell per function and
-                        size (5% or more: time that point again)
+  fig6_jitter_heatmap   the timing jitter of every point, one cell per
+                        function and size (5% or more: time that point again)
   fig7_runs_heatmap     every single batch, coloured by how far it was from
-                        the median of its own 30 runs (shows interruptions);
-                        reads raw_runs.csv
+                        the median of its own runs (shows interruptions);
+                        reads raw_runs.csv. A point that was timed again
+                        shows its second timing, the one that is used
 
 RUN (Command Prompt, in the project folder), after analyze.py:
   python plots.py                  the real results
@@ -165,11 +167,12 @@ if "MBps_median" in summary.columns:
            "Throughput against size", "fig3_throughput",
            note="Converted from cycles with the CPU's nominal frequency.")
 
-# fig4: noise
-panels("noise_pct", "noise (% of the mean)",
-       "How much the repetitions varied", "fig4_noise", reference=(5, "5%"), log_y=False,
-       note="Noise = standard deviation of the repetitions as a % of their mean. "
-            "Under 5% is good.")
+# fig4: timing jitter
+panels("jitter_pct", "timing jitter (% of the mean)",
+       "Timing jitter: how much the repetitions varied", "fig4_timing_jitter",
+       reference=(5, "5%"), log_y=False,
+       note="Timing jitter = standard deviation of the repetitions as a % of their mean. "
+            "5% is our own rule of thumb for timing a point again.")
 
 # fig5: code size (execution size)
 code_size = pd.read_csv(RESULTS + "/code_size.csv")
@@ -211,14 +214,14 @@ def text_colour(colour):
     return "white" if 0.299 * r + 0.587 * g + 0.114 * b < 0.55 else INK
 
 
-def noise_grid(ax, targets, sizes, vmax):
-    """One row per function, one column per size; each cell is its noise %."""
+def jitter_grid(ax, targets, sizes, vmax):
+    """One row per function, one column per size; each cell is its timing jitter %."""
     grid = np.full((len(targets), len(sizes)), np.nan)
     for i, target in enumerate(targets):
         for j, size in enumerate(sizes):
             match = summary[(summary["target"] == target) & (summary["size"] == size)]
             if len(match) > 0:
-                grid[i, j] = match["noise_pct"].iloc[0]
+                grid[i, j] = match["jitter_pct"].iloc[0]
     image = ax.imshow(np.ma.masked_invalid(grid), cmap=ONE_HUE, vmin=0, vmax=vmax, aspect="auto")
     for i in range(len(targets)):
         for j in range(len(sizes)):
@@ -240,35 +243,35 @@ def noise_grid(ax, targets, sizes, vmax):
     return image
 
 
-# fig6: noise of every point, as a heat map
+# fig6: timing jitter of every point, as a heat map
 message_targets = [t for t in ["ascon_mac", "ascon_prf", "ascon_prfshort"]
                    if t in list(summary["target"])]
 present = summary[summary["target"].isin(message_targets)]
 message_sizes = sorted(set(present["size"]))
-vmax = max(10, float(summary["noise_pct"].max()))
+vmax = max(10, float(summary["jitter_pct"].max()))
 fig = plt.figure(figsize=(10, 4.6))
 grid_spec = fig.add_gridspec(2, max(len(message_sizes), 4), height_ratios=[len(message_targets), 1],
                              hspace=0.9)
 top = fig.add_subplot(grid_spec[0, :])
-image = noise_grid(top, message_targets, message_sizes, vmax)
+image = jitter_grid(top, message_targets, message_sizes, vmax)
 top.set_xlabel("message size (bytes)")
 top.set_title("Message functions", loc="left")
 if "akdf" in list(summary["target"]):
     key_sizes = sorted(set(summary[summary["target"] == "akdf"]["size"]))
     bottom = fig.add_subplot(grid_spec[1, :len(key_sizes)])
-    noise_grid(bottom, ["akdf"], key_sizes, vmax)
+    jitter_grid(bottom, ["akdf"], key_sizes, vmax)
     bottom.set_xlabel("length of the new key (bytes)")
     bottom.set_title("Key derivation", loc="left")
 bar_axes = fig.add_axes([0.42, 0.14, 0.45, 0.05])
 bar = fig.colorbar(image, cax=bar_axes, orientation="horizontal")
 bar.ax.axvline(5, color=INK, linewidth=1.2)
-bar.set_label("noise (% of the mean); the black line is 5%: at or above it, time that point again")
+bar.set_label("timing jitter (% of the mean); the black line is 5%: at or above it, time that point again")
 bar.outline.set_visible(False)
-fig.suptitle("Noise of every measurement point", x=0.01, ha="left", fontsize=12, fontweight="bold")
+fig.suptitle("Timing jitter of every measurement point", x=0.01, ha="left", fontsize=12, fontweight="bold")
 fig.text(0.01, -0.02, "Each cell: the standard deviation of that point's repetitions as a % of their "
          "mean. Bold numbers are 5% or more. A dash means the function is not timed at that size.",
          color=INK_SOFT, fontsize=8, ha="left", va="top")
-save(fig, "fig6_noise_heatmap")
+save(fig, "fig6_jitter_heatmap")
 
 # fig7: every single batch, as a heat map (needs raw_runs.csv)
 raw = pd.read_csv(RESULTS + "/raw_runs.csv")
@@ -277,6 +280,9 @@ raw["size"] = raw["msg_bytes"]
 is_kdf = raw["mode"] == "akdf"
 raw.loc[is_kdf, "size"] = raw.loc[is_kdf, "out_bytes"]
 raw["cycles_per_call"] = raw["cycles"] / raw["reps"]
+if "attempt" in raw.columns:                 # keep the timing that is used
+    last = raw.groupby(["target", "size"])["attempt"].transform("max")
+    raw = raw[raw["attempt"] == last].copy()
 raw["median"] = raw.groupby(["target", "size"])["cycles_per_call"].transform("median")
 raw["away_pct"] = (raw["cycles_per_call"] / raw["median"] - 1) * 100
 targets = [t for t, label, xlabel in FUNCTIONS if t in list(raw["target"])]
@@ -308,9 +314,9 @@ bar_axes = fig.add_axes([0.89, 0.25, 0.018, 0.5])
 bar = fig.colorbar(image, cax=bar_axes, extend="both")
 bar.set_label("% away from that size's median   (− faster, + slower)")
 bar.outline.set_visible(False)
-fig.suptitle("Every timed batch, compared with the median of its own 30 runs", x=0.01,
+fig.suptitle("Every timed batch, compared with the median of its own " + str(runs) + " runs", x=0.01,
              y=1 - 0.25 / height, ha="left", fontsize=12, fontweight="bold")
 fig.text(0.01, 0.12 / height, "Each cell is one batch. Grey: close to the median. Orange: slower, for example a "
-         "batch that Windows interrupted. Blue: faster. Colours stop at ±10%.",
+         "batch that Windows interrupted. Blue: faster. Colours stop at ±10%. A point timed again shows its second timing.",
          color=INK_SOFT, fontsize=8, ha="left", va="bottom")
 save(fig, "fig7_runs_heatmap")

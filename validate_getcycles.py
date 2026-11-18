@@ -20,7 +20,7 @@ WHAT IT DOES
   3. Compares it with our median cycles per byte at the sizes both measured.
 
 HOW TO READ THE RESULT
-  Both tools count with RDTSC, which ticks at a fixed rate (the nominal GHz),
+  Both tools count with RDTSC, which on modern CPUs ticks at a fixed rate,
   while the CPU's real speed changes with turbo boost. Our benchmark times
   each size for a long time, after a warm-up batch. getcycles runs for only
   a few milliseconds, with no warm-up. So the CPU can run at a different

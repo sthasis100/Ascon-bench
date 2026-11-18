@@ -8,13 +8,19 @@ analyze.py  -  turn the raw measurements into statistics
 
 THE METRICS (how each one is calculated)
   cycles per call   cycles for one timed batch / calls in the batch. The main
-                    result, counted with RDTSC (the CPU's cycle counter,
-                    which ticks at a fixed rate: the nominal GHz)
+                    result, counted with RDTSC (the CPU's time-stamp
+                    counter)
   median            the middle value of the repetitions (30 in the real
                     study): the execution time we report
   mean, standard deviation, fastest, slowest
                     of the same repetitions
-  noise             standard deviation as a % of the mean (under 5% is good)
+  timing jitter     how much the repetitions of one point vary: their
+                    standard deviation as a % of their mean. run_all.py
+                    times a point with 5% or more once more, straight away
+                    (5% is our own rule of thumb, not a published
+                    standard). For such a point the SECOND timing is used
+                    here; the first stays in raw_runs.csv as attempt 1,
+                    and its timing jitter is in first_jitter_pct.
   ns per call       cycles per call / nominal GHz - a conversion, not a
                     second clock
   cycles per byte   median cycles per call / size in bytes
@@ -24,10 +30,13 @@ THE METRICS (how each one is calculated)
 
 WHAT IT WRITES (in the results folder)
   summary.csv            per function and size: runs, mean, median,
-                         standard deviation, fastest, slowest, noise,
-                         cycles per byte, ns, MB/s
+                         standard deviation, fastest, slowest, timing
+                         jitter, cycles per byte, ns, MB/s, and whether
+                         the point was timed again (with the first
+                         timing's jitter)
   raw_runs_detailed.csv  every single measurement: algorithm,
-                         implementation, sizes, repetition, cycles, time
+                         implementation, sizes, repetition, cycles, time,
+                         attempt, and whether it is the one used
 
 RUN (Command Prompt, in the project folder)
   python analyze.py                  the real results (results)
@@ -64,43 +73,68 @@ raw["cycles_per_call"] = raw["cycles"] / raw["reps"]
 if ghz:
     raw["ns_per_call"] = raw["cycles_per_call"] / ghz
 
+# Attempt 1 is the first timing. A point timed again (timing jitter of 5%
+# or more) also has attempt 2, and that is the one we use. Older results
+# have no attempt column: everything there is attempt 1.
+if "attempt" not in raw.columns:
+    raw["attempt"] = 1
+last = raw.groupby(["target", "size"])["attempt"].transform("max")
+raw["used"] = raw["attempt"] == last
+
 # Every measurement, one row each, as our project plan asks for.
 detail = raw.copy()
 detail["algorithm"] = detail["target"]
 detail["implementation"] = detail["target"].map(folders)
 detail["repetition"] = detail["run"]
+detail["used"] = detail["used"].map({True: "yes", False: "no"})
 columns = ["algorithm", "implementation", "key_bytes", "msg_bytes",
-           "out_bytes", "repetition", "reps", "cycles", "cycles_per_call"]
+           "out_bytes", "attempt", "used", "repetition", "reps", "cycles", "cycles_per_call"]
 if ghz:
     columns.append("ns_per_call")
 detail[columns].to_csv(RESULTS + "/raw_runs_detailed.csv", index=False)
 
 # ------------------------------------------------------------------ summary
-groups = raw.groupby(["target", "size"])["cycles_per_call"]
+used = raw[raw["used"]]
+groups = used.groupby(["target", "size"])["cycles_per_call"]
 summary = groups.agg(["count", "mean", "median", "std", "min", "max"]).reset_index()
 summary = summary.rename(columns={"count": "runs", "mean": "cycles_mean",
                                   "median": "cycles_median", "std": "cycles_std",
                                   "min": "cycles_min", "max": "cycles_max"})
-summary["noise_pct"] = summary["cycles_std"] / summary["cycles_mean"] * 100
+summary["jitter_pct"] = summary["cycles_std"] / summary["cycles_mean"] * 100
 summary["cycles_per_byte_median"] = summary["cycles_median"] / summary["size"]
 if ghz:
     summary["ns_median"] = summary["cycles_median"] / ghz
     summary["MBps_median"] = summary["size"] / summary["ns_median"] * 1000
+# The points that were timed again, and how much the first timing varied.
+first = raw[raw["attempt"] == 1].groupby(["target", "size"])["cycles_per_call"]
+first = (first.std() / first.mean() * 100).rename("first_jitter_pct").reset_index()
+summary = summary.merge(first, on=["target", "size"], how="left")
+timed_again = raw.groupby(["target", "size"])["attempt"].max().rename("timed_again").reset_index()
+timed_again["timed_again"] = timed_again["timed_again"].map(lambda a: "yes" if a > 1 else "no")
+summary = summary.merge(timed_again, on=["target", "size"], how="left")
+summary.loc[summary["timed_again"] == "no", "first_jitter_pct"] = None
 summary.to_csv(RESULTS + "/summary.csv", index=False)
 
 # ----------------------------------------------------------------- headline
-worst = summary.loc[summary["noise_pct"].idxmax()]
+worst = summary.loc[summary["jitter_pct"].idxmax()]
 print(len(raw), "measurements ->", len(summary), "summary rows ("
       + str(raw["target"].nunique()) + " functions)")
+again = summary[summary["timed_again"] == "yes"]
+print(len(again), "point(s) were timed again because the first timing had timing jitter of 5% or more"
+      + (":" if len(again) > 0 else ""))
+for i in range(len(again)):
+    row = again.iloc[i]
+    print(f"   {row['target']:15} {int(row['size']):>6} bytes   first {row['first_jitter_pct']:6.2f}%"
+          f"   used (second) {row['jitter_pct']:6.2f}%")
 print("clock: RDTSC; nominal frequency", ghz, "GHz, used only to convert cycles to ns and MB/s")
-print(f"noise: median {summary['noise_pct'].median():.2f}%, worst {worst['noise_pct']:.2f}% "
+print(f"timing jitter: median {summary['jitter_pct'].median():.2f}%, worst {worst['jitter_pct']:.2f}% "
       f"({worst['target']} at {int(worst['size'])} bytes)")
-noisy = summary[summary["noise_pct"] > 5]
-print(len(noisy), "of", len(summary), "points have noise over 5%"
-      + (" - look at these, and consider timing them again:" if len(noisy) > 0 else ""))
-for i in range(len(noisy)):
-    row = noisy.iloc[i]
-    print(f"   {row['target']:15} {int(row['size']):>6} bytes   {row['noise_pct']:6.2f}%")
+jittery = summary[summary["jitter_pct"] >= 5]
+print(len(jittery), "of", len(summary), "points have timing jitter of 5% or more"
+      + (" (even after being timed again) - look at these:" if len(jittery) > 0 else ""))
+for i in range(len(jittery)):
+    row = jittery.iloc[i]
+    print(f"   {row['target']:15} {int(row['size']):>6} bytes   {row['jitter_pct']:6.2f}%")
 print("\nmedian cycles per call, smallest and largest size:")
 for name in folders:
     part = summary[summary["target"] == name].sort_values("size")
