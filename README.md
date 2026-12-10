@@ -197,7 +197,7 @@ We presented Steps 0 to 3 and the benchmark plan at the midterm.
 
 - **The same inputs every time.** A fixed 16-byte key and 64 KB of message bytes, made by a small number generator from a fixed starting number, so every function on every computer gets the same bytes. For AKDF, X is the first 16 bytes of the message and the label S is "encryption key".
 - **Only the call is timed.** Work that is not part of the function (making the test data, building the AKDF input) is done before timing starts.
-- **Timing with RDTSC**, the CPU's time-stamp counter, the same clock the designers' own timing tool uses. One call is too short to time on its own, so the program times a batch of calls between two readings of the cycle counter, and divides. A batch is 262,144 ÷ size calls (about 256 KB of message), and never fewer than 32 calls. One warm-up batch is thrown away first. The program stays on one CPU core (core 2), at high priority, and while it runs `run_all.py` keeps every other program off that core and its twin (Step 6).
+- **Timing with RDTSC**, the CPU's time-stamp counter, the same clock the designers' own timing tool uses. One call is too short to time on its own, so the program times a batch of calls between two readings of the counter, and divides. A batch is 262,144 ÷ size calls (about 256 KB of message), and never fewer than 32 calls. One warm-up batch is thrown away first. The program stays on one CPU core (core 2), at high priority, and while it runs `run_all.py` keeps every other program off that core and its twin (Step 6).
 - **Every repetition is kept.** The program prints one CSV line per timed batch and never averages anything.
 - **A check mode.** With 0 repetitions, nothing is timed: the program prints each result in hex so it can be checked.
 
@@ -267,9 +267,9 @@ The pilot can never overwrite the real results.
 - `environment.json`: the chip, its cores and caches, its rated speed, the power mode and power source, Windows, the compiler, the flags and settings, how many programs were kept off the measuring core, and which points were timed again.
 - `kat_results.csv`: the 5 answer checks, each PASS or FAIL.
 - `code_size.csv`: the code size of each implementation at -O3 and -Os.
-- `raw_runs.csv`: one row per timed batch: program, mode, key, message and output bytes, repetition, calls in the batch, cycles, and the attempt (1, or 2 for a point that was timed again).
+- `raw_runs.csv`: one row per timed batch: program, mode, key, message and output bytes, repetition, calls in the batch, `rdtsc_ticks` (RDTSC ticks for the batch), and the attempt (1, or 2 for a point that was timed again).
 
-**What happens next:** the raw cycle counts go to the analysis.
+**What happens next:** the raw tick counts go to the analysis.
 
 ---
 
@@ -287,22 +287,22 @@ For the pilot, add `results_pilot` after each one, for example `python analyze.p
 
 **analyze.py** turns the raw counts into statistics:
 
-- `summary.csv`: for each function and size: the number of runs, mean, median, standard deviation, fastest, slowest, timing jitter (`jitter_pct`: the standard deviation as a % of the mean), cycles per byte, time in ns, and MB/s, and for a point that was timed again, `timed_again` = yes and the first timing's jitter in `first_jitter_pct`. The **median cycles per call** (`cycles_median`) is the execution time we report. For a point that was timed again, every value comes from the second timing.
-- `raw_runs_detailed.csv`: every single measurement with its algorithm, implementation folder, sizes, attempt, whether it is the one used, repetition, cycles, cycles per call and ns per call.
+- `summary.csv`: for each function and size: the number of runs, mean, median, standard deviation, fastest, slowest, timing jitter (`jitter_pct`: the standard deviation as a % of the mean), ticks per byte, time in ns, and MB/s, and for a point that was timed again, `timed_again` = yes and the first timing's jitter in `first_jitter_pct`. The **median RDTSC ticks per call** (`rdtsc_ticks_median`) is the execution time we report. For a point that was timed again, every value comes from the second timing.
+- `raw_runs_detailed.csv`: every single measurement with its algorithm, implementation folder, sizes, attempt, whether it is the one used, repetition, `rdtsc_ticks`, `rdtsc_ticks_per_call` and ns per call.
 - On the screen: the points that were timed again (first and second timing jitter), the timing jitter, every point still at 5% or more after that, and each function's time at its smallest and largest size. The 5% line is our own rule of thumb, not a published standard.
 
 How each metric is calculated:
 
 | Metric | Calculation |
 |---|---|
-| Cycles per call | cycles for one batch ÷ calls in the batch |
-| Execution time | the median of the repetitions' cycles per call |
+| Ticks per call | RDTSC ticks for one batch ÷ calls in the batch |
+| Execution time | the median of the repetitions' ticks per call |
 | Timing jitter | standard deviation ÷ mean × 100 |
-| Cycles per byte | execution time ÷ size |
-| Time in ns | cycles ÷ the CPU's nominal frequency in GHz |
+| Ticks per byte | execution time ÷ size |
+| Time in ns | ticks ÷ the CPU's nominal frequency in GHz |
 | MB/s | size ÷ time in ns × 1,000 |
 
-Time in ns and MB/s is converted from cycles with the CPU's nominal frequency (3.294 GHz on our laptop, read from Windows). It is a conversion, not a second clock.
+Time in ns and MB/s is converted from ticks with the CPU's nominal frequency (3.294 GHz on our laptop, read from Windows). It is a conversion, not a second clock.
 
 **validate_getcycles.py** checks our timing method against the designers' own timing tool, `getcycles` (in `ascon-c\tests`). It builds getcycles with our flags for Ascon-Mac and Ascon-Prf, runs it five times, and compares its median cycles per byte with ours at 1, 8, 16, 32, 64 and 1,536 bytes. It writes `getcycles_validation.csv` and prints PASS or CHECK.
 
@@ -312,8 +312,8 @@ How to read it: both tools count with RDTSC, which on modern CPUs ticks at a fix
 
 | Figure | What it shows |
 |---|---|
-| fig1_execution_time | median cycles per call against size, with the fastest-to-slowest range of the repetitions shaded |
-| fig2_cycles_per_byte | median cycles per byte against size |
+| fig1_execution_time | median ticks per call against size, with the fastest-to-slowest range of the repetitions shaded |
+| fig2_rdtsc_ticks_per_byte | median RDTSC ticks per byte against size |
 | fig3_throughput | MB/s against size |
 | fig4_timing_jitter | timing jitter: how much the repetitions varied at each size, against the 5% line |
 | fig5_code_size | code size at -O3 and -Os |
@@ -334,7 +334,7 @@ The final report will present what we measured, how we made sure the measurement
 
 Most of the time in Ascon goes into its 12-round permutation. Counting permutation calls in the designers' code gave a first idea of what to expect:
 
-- On long messages, Ascon-Mac and Ascon-Prf read 32 bytes of message per permutation call, so their time should grow steadily with the message length, and their cycles per byte should level off.
+- On long messages, Ascon-Mac and Ascon-Prf read 32 bytes of message per permutation call, so their time should grow steadily with the message length, and their ticks per byte should level off.
 - On short messages, fixed costs (reading the key, padding, making the output) dominate. For a 16-byte message, Ascon-PrfShort makes 1 permutation call and Ascon-Mac makes 2.
 
 These are counts, not timings. The measured times are in `results\summary.csv`.
@@ -373,9 +373,9 @@ The steps also make these: `build\`, `variants\`, `results_pilot\` and `ascon.py
 - **Bits or bytes for L.** In AKDF, we count L in bits, as KMAC does. This is still an open question with our problem mentor.
 - **One extra permutation for AKDF.** Our fast CXOF128 runs its start-up permutation on every call, where the designers' fast Hash256 and XOF128 code stores the result of that step instead. This costs AKDF one extra permutation per call, and we will mention it in the final report.
 - **Timing a point again.** A single interruption can hit 1 or 2 batches out of 30 and raise a point's timing jitter far above 5%, while the other batches are steady. So a point at 5% or more is timed once more, by a rule fixed in advance: the second timing is used, whether it is better or worse, and the first is kept.
-- **The power mode matters.** "Best performance" lets the CPU run faster than "Balanced", so the same function takes fewer cycles. Compare only runs made with the same power mode; `environment.json` records it.
+- **The power mode matters.** "Best performance" lets the CPU run faster than "Balanced", so the same function takes fewer ticks. Compare only runs made with the same power mode; `environment.json` records it.
 - **Keeping core 2 free is best effort.** Windows has no setting that reserves a core for one program. We move every other program off the measuring core and its twin while timing, but hardware interrupts, a few protected Windows processes and programs that start during the timing can still run there. `environment.json` records how many programs were moved and how many could not be. Full isolation of a core needs Linux (`isolcpus`, `nohz_full`, `irqaffinity`).
-- **What "cycles" means here.** RDTSC ticks at a fixed rate (3.294 GHz on our laptop), while turbo boost changes the core's real speed. So our cycle counts measure time at that fixed rate, not the core's own clock ticks. Every function is timed the same way (same program, same warm-up, same core, shuffled order).
+- **Ticks, not CPU cycles.** RDTSC ticks at a fixed rate (3.294 GHz on our laptop), while turbo boost changes the core's real speed. So our tick counts measure time at that fixed rate; they are close to, but not exactly, the core's own clock cycles. Results made before this naming change call the same columns `cycles…` (for example `cycles_median` instead of `rdtsc_ticks_median`); the scripts read both names. Every function is timed the same way (same program, same warm-up, same core, shuffled order).
 
 ## Credits
 

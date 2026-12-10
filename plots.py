@@ -11,10 +11,10 @@ scale: Ascon-Mac, Ascon-Prf, Ascon-PrfShort and AKDF. The x axis is the
 message length, except for AKDF, where it is the length of the new key.
 
 THE FIGURES (saved in the results folder, under figures)
-  fig1_execution_time   median cycles per call, with the fastest-to-slowest
+  fig1_execution_time   median ticks per call, with the fastest-to-slowest
                         range of the repetitions shaded
-  fig2_cycles_per_byte  median cycles per byte
-  fig3_throughput       MB per second (converted from cycles)
+  fig2_rdtsc_ticks_per_byte  median RDTSC ticks per byte
+  fig3_throughput       MB per second (converted from ticks)
   fig4_timing_jitter    how much the repetitions varied (timing jitter),
                         against our 5% rule of thumb
   fig5_code_size        bytes of machine code at -O3 and -Os
@@ -48,6 +48,9 @@ OUT = RESULTS + "/figures"
 os.makedirs(OUT, exist_ok=True)
 
 summary = pd.read_csv(RESULTS + "/summary.csv")
+
+# Older results name the RDTSC counts "cycles"; we call them rdtsc_ticks.
+summary = summary.rename(columns=lambda c: c.replace("cycles", "rdtsc_ticks"))
 
 # The four functions: name in the CSV, panel title, x-axis label.
 FUNCTIONS = [
@@ -150,22 +153,22 @@ def panels(column, ylabel, title, name, band=None, reference=None, note=None, lo
 
 
 # fig1: execution time
-panels("cycles_median", "CPU cycles per call",
+panels("rdtsc_ticks_median", "RDTSC ticks per call",
        "Execution time against size", "fig1_execution_time",
-       band=("cycles_min", "cycles_max"),
+       band=("rdtsc_ticks_min", "rdtsc_ticks_max"),
        note="Line: median of the repetitions. Shaded: from the fastest to the slowest "
-            "repetition. Cycles are RDTSC ticks.")
+            "repetition. Ticks come from the RDTSC time-stamp counter, which runs at a fixed rate.")
 
-# fig2: cycles per byte
-panels("cycles_per_byte_median", "CPU cycles per byte (median)",
-       "Cycles per byte against size", "fig2_cycles_per_byte",
+# fig2: RDTSC ticks per byte
+panels("rdtsc_ticks_per_byte_median", "RDTSC ticks per byte (median)",
+       "RDTSC ticks per byte against size", "fig2_rdtsc_ticks_per_byte",
        note="For AKDF, the bytes are the bytes of the new key it makes.")
 
 # fig3: throughput (only if the nominal frequency was known)
 if "MBps_median" in summary.columns:
     panels("MBps_median", "MB per second (median)",
            "Throughput against size", "fig3_throughput",
-           note="Converted from cycles with the CPU's nominal frequency.")
+           note="Converted from RDTSC ticks with the counter's fixed rate.")
 
 # fig4: timing jitter
 panels("jitter_pct", "timing jitter (% of the mean)",
@@ -275,16 +278,19 @@ save(fig, "fig6_jitter_heatmap")
 
 # fig7: every single batch, as a heat map (needs raw_runs.csv)
 raw = pd.read_csv(RESULTS + "/raw_runs.csv")
+
+# Older results name the RDTSC counts "cycles"; we call them rdtsc_ticks.
+raw = raw.rename(columns=lambda c: c.replace("cycles", "rdtsc_ticks"))
 raw = raw[raw["target"].isin([t for t, label, xlabel in FUNCTIONS])].copy()
 raw["size"] = raw["msg_bytes"]
 is_kdf = raw["mode"] == "akdf"
 raw.loc[is_kdf, "size"] = raw.loc[is_kdf, "out_bytes"]
-raw["cycles_per_call"] = raw["cycles"] / raw["reps"]
+raw["rdtsc_ticks_per_call"] = raw["rdtsc_ticks"] / raw["reps"]
 if "attempt" in raw.columns:                 # keep the timing that is used
     last = raw.groupby(["target", "size"])["attempt"].transform("max")
     raw = raw[raw["attempt"] == last].copy()
-raw["median"] = raw.groupby(["target", "size"])["cycles_per_call"].transform("median")
-raw["away_pct"] = (raw["cycles_per_call"] / raw["median"] - 1) * 100
+raw["median"] = raw.groupby(["target", "size"])["rdtsc_ticks_per_call"].transform("median")
+raw["away_pct"] = (raw["rdtsc_ticks_per_call"] / raw["median"] - 1) * 100
 targets = [t for t, label, xlabel in FUNCTIONS if t in list(raw["target"])]
 rows = [raw[raw["target"] == t]["size"].nunique() for t in targets]
 runs = int(raw["run"].max()) + 1

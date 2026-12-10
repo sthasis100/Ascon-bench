@@ -9,7 +9,7 @@ validate_getcycles.py  -  check our timing against the designers' own tool
 WHY
   If two timing programs written by different people agree, the method is
   sound. The designers ship one: ascon-c/tests/getcycles.c. It reports the
-  median cycles per byte at several message sizes. We use it on Ascon-Mac
+  median RDTSC ticks per byte (it calls them cycles) at several message sizes. We use it on Ascon-Mac
   and Ascon-Prf, which it times exactly as we do, over the same sizes we
   use (1 to 1,536 bytes). (Ascon-PrfShort takes at most 16 bytes, and AKDF
   is our own code on CXOF128, which getcycles cannot time.)
@@ -17,7 +17,7 @@ WHY
 WHAT IT DOES
   1. Builds getcycles.c with OUR flags for Ascon-Mac and Ascon-Prf.
   2. Runs it five times and keeps the middle value (one run can be unlucky).
-  3. Compares it with our median cycles per byte at the sizes both measured.
+  3. Compares it with our median RDTSC ticks per byte at the sizes both measured.
 
 HOW TO READ THE RESULT
   Both tools count with RDTSC, which on modern CPUs ticks at a fixed rate,
@@ -86,6 +86,8 @@ def getcycles_medians(text):
 
 
 ours = pd.read_csv(RESULTS + "/summary.csv")
+# Older results name the RDTSC counts "cycles"; we call them rdtsc_ticks.
+ours = ours.rename(columns=lambda c: c.replace("cycles_", "rdtsc_ticks_"))
 os.makedirs(BUILD, exist_ok=True)
 rows = []
 for name, folder in FUNCTIONS:
@@ -110,14 +112,14 @@ for name, folder in FUNCTIONS:
         for one_run in five_runs:
             values.append(one_run[size])
         theirs = statistics.median(values)
-        rows.append([name, size, theirs, match["cycles_per_byte_median"].iloc[0]])
+        rows.append([name, size, theirs, match["rdtsc_ticks_per_byte_median"].iloc[0]])
 
 if len(rows) == 0:
     print("Nothing to compare: run run_all.py and analyze.py first.")
     sys.exit(1)
 
-table = pd.DataFrame(rows, columns=["target", "size", "getcycles_cpb", "ours_cpb"])
-table["ratio"] = table["ours_cpb"] / table["getcycles_cpb"]
+table = pd.DataFrame(rows, columns=["target", "size", "getcycles_tpb", "ours_tpb"])
+table["ratio"] = table["ours_tpb"] / table["getcycles_tpb"]
 table["level"] = table.groupby("target")["ratio"].transform("median")
 table["difference_pct"] = (table["ratio"] - 1) * 100                # before the level
 table["shape_pct"] = (table["ratio"] / table["level"] - 1) * 100    # after the level
@@ -127,8 +129,8 @@ print("function".ljust(15), "size".rjust(5), "getcycles".rjust(10), "ours".rjust
       "difference".rjust(11), "after level".rjust(12))
 for i in range(len(table)):
     row = table.iloc[i]
-    print(row["target"].ljust(15), str(row["size"]).rjust(5), f"{row['getcycles_cpb']:10.2f}",
-          f"{row['ours_cpb']:8.2f}", f"{row['difference_pct']:+10.2f}%",
+    print(row["target"].ljust(15), str(row["size"]).rjust(5), f"{row['getcycles_tpb']:10.2f}",
+          f"{row['ours_tpb']:8.2f}", f"{row['difference_pct']:+10.2f}%",
           f"{row['shape_pct']:+11.2f}%")
 
 worst = table["shape_pct"].abs().max()

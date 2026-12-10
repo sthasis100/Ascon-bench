@@ -173,7 +173,7 @@ def simple_name(text):
 
 # ------------------------------------------------------ stage 1: the machine
 def nominal_ghz(details):
-    """The CPU's rated (nominal) speed in GHz, used ONLY to turn cycles into
+    """The CPU's rated (nominal) speed in GHz, used ONLY to turn RDTSC ticks into
     nanoseconds and MB/s. The source that worked is recorded."""
     # 1. Windows records the rated speed in the registry (Intel and AMD).
     if details.get("rated_mhz"):
@@ -182,7 +182,7 @@ def nominal_ghz(details):
     name = details.get("cpu", "")
     if "@" in name and name.endswith("GHz"):
         return float(name.split("@")[1].replace("GHz", "").strip()), "CPU name"
-    return None, "unknown - results in cycles only"
+    return None, "unknown - results in RDTSC ticks only"
 
 
 def machine():
@@ -401,7 +401,7 @@ def jitter_of_points(rows, header):
     per_call = {}
     for row in rows:
         point = (row[col["target"]], row[col["msg_bytes"]], row[col["out_bytes"]])
-        per_call.setdefault(point, []).append(int(row[col["cycles"]]) / int(row[col["reps"]]))
+        per_call.setdefault(point, []).append(int(row[col["rdtsc_ticks"] if "rdtsc_ticks" in col else col["cycles"]]) / int(row[col["reps"]]))
     jitter = {}
     for point, values in per_call.items():
         if len(values) < 2:

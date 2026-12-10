@@ -6,7 +6,7 @@
  * bench.c  -  the measurement program
  *
  * WHAT IT DOES
- *   Calls one Ascon function many times, reads the CPU's cycle counter
+ *   Calls one Ascon function many times, reads the CPU's time-stamp counter (RDTSC ticks)
  *   before and after, and prints one CSV line for every repetition. It
  *   never averages anything: the analysis script does that later.
  *
@@ -33,14 +33,14 @@
  *     core   the CPU core to run on (default 2)
  *
  * OUTPUT, one line per repetition:
- *   target,mode,key_bytes,msg_bytes,out_bytes,run,reps,cycles
+ *   target,mode,key_bytes,msg_bytes,out_bytes,run,reps,rdtsc_ticks
  * ========================================================================= */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>    /* to keep the program on one CPU core     */
-#include <x86intrin.h>  /* __rdtsc(): read the CPU's cycle counter */
+#include <x86intrin.h>  /* __rdtsc(): read the CPU's time-stamp counter */
 
 /* ---- SIZES, INPUTS AND BUFFERS -------------------------------------------
    Our names start with BENCH_ or are unusual on purpose: windows.h defines
@@ -180,9 +180,10 @@ static int one_call(unsigned long long size) {
 #endif
 
 /* ---- THE CLOCK ------------------------------------------------------------
-   __rdtsc() reads the CPU's cycle counter in one instruction. This is the
-   same method as the designers' own timing tool (tests/cpucycles.h). */
-static uint64_t read_cycles(void) {
+   __rdtsc() reads the CPU's time-stamp counter in one instruction. It ticks
+   at a fixed rate, so its ticks are close to, but not exactly, CPU cycles.
+   This is the same method as the designers' own timing tool (tests/cpucycles.h). */
+static uint64_t read_ticks(void) {
   return __rdtsc();
 }
 
@@ -233,15 +234,15 @@ static unsigned long long reps_for(unsigned long long size) {
    Read the clock, make `reps` calls, read the clock again. Returns non-zero
    if any call failed, so a failed call is never reported as a time. */
 static int measure(unsigned long long size, unsigned long long reps,
-                   uint64_t* cycles) {
+                   uint64_t* ticks) {
   unsigned long long i;
   int rc = 0;
-  uint64_t c0 = read_cycles();
+  uint64_t c0 = read_ticks();
   for (i = 0; i < reps; i++) {
     rc |= one_call(size);
     sink ^= out[0];
   }
-  *cycles = read_cycles() - c0;
+  *ticks = read_ticks() - c0;
   return rc;
 }
 
@@ -300,12 +301,12 @@ int main(int argc, char* argv[]) {
 
   /* 4. MEASURE: for each size, one warm-up batch that is thrown away, then
         `runs` timed batches, each printed as one CSV line. */
-  printf("target,mode,key_bytes,msg_bytes,out_bytes,run,reps,cycles\n");
+  printf("target,mode,key_bytes,msg_bytes,out_bytes,run,reps,rdtsc_ticks\n");
   tok = strtok(sizes, ",");
   while (tok != NULL) {
     unsigned long long size = strtoull(tok, NULL, 10);
     unsigned long long reps;
-    uint64_t cycles;
+    uint64_t ticks;
     int run;
 
     if (size < 1 || size > SIZE_LIMIT) {
@@ -318,18 +319,18 @@ int main(int argc, char* argv[]) {
       /* The warm-up: the first calls run with cold caches. A function that
          refuses this size (Ascon-PrfShort over 16 bytes) stops the program
          here, so a failure is never timed. */
-      if (measure(size, reps, &cycles) != 0) {
+      if (measure(size, reps, &ticks) != 0) {
         fprintf(stderr, "ERROR: %s refused size %llu (not supported)\n",
                 label, size);
         return 1;
       }
       for (run = 0; run < runs; run++) {
-        if (measure(size, reps, &cycles) != 0) {
+        if (measure(size, reps, &ticks) != 0) {
           fprintf(stderr, "ERROR: %s failed at size %llu\n", label, size);
           return 1;
         }
         printf("%s,%s,%d,%llu,%d,%d,%llu,%llu\n", label, MODE_NAME, KEY_BYTES,
-               in_len, out_len, run, reps, (unsigned long long)cycles);
+               in_len, out_len, run, reps, (unsigned long long)ticks);
       }
     }
     tok = strtok(NULL, ",");
